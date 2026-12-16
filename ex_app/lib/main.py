@@ -36,6 +36,8 @@ from nc_py_api.ex_app.providers.task_processing import (
     TaskProcessingProvider, TaskType,
 )
 
+from voices import resolve_voice
+
 static_ffmpeg.add_paths()
 
 VOICE_DESCRIPTIONS = {
@@ -193,7 +195,7 @@ def handle_task(nc, task, pipes, model):
         prompt = task.get("input").get("input")
         if task.get('includeWatermark', False):
             prompt = f"{prompt}\n\nThis was generated using Artificial Intelligence."
-        voice = task.get("input").get("voice") or "af_heart"  # Use 'af_heart' if voice is not specified
+        voice = resolve_voice(task.get("input").get("voice"), VOICE_DESCRIPTIONS)
         speed = task.get("input").get("speed") or 1
         lang_code = voice[0]
 
@@ -308,7 +310,7 @@ async def enabled_handler(enabled: bool, nc: NextcloudApp) -> str:
                     ShapeDescriptor(name="speed", description="Speech speed modifier", shape_type=ShapeType.NUMBER),
                 ],
                 optional_input_shape_enum_values={"voice": voice_enum_values},
-                input_shape_defaults={"voice": "af_heart", "speed": 1},
+                optional_input_shape_defaults={"voice": "af_heart", "speed": 1},
             ),
             new_task_type
         )
