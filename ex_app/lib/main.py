@@ -36,6 +36,8 @@ from nc_py_api.ex_app.providers.task_processing import (
     TaskProcessingProvider, TaskType,
 )
 
+from voices import resolve_voice
+
 static_ffmpeg.add_paths()
 
 VOICE_DESCRIPTIONS = {
@@ -193,7 +195,7 @@ def handle_task(nc, task, pipes, model):
         prompt = task.get("input").get("input")
         if task.get('includeWatermark', False):
             prompt = f"{prompt}\n\nThis was generated using Artificial Intelligence."
-        voice = task.get("input").get("voice") or "af_heart"  # Use 'af_heart' if voice is not specified
+        voice = resolve_voice(task.get("input").get("voice"), VOICE_DESCRIPTIONS)
         speed = task.get("input").get("speed") or 1
         lang_code = voice[0]
 
@@ -298,20 +300,37 @@ async def enabled_handler(enabled: bool, nc: NextcloudApp) -> str:
                 ]
             )
             TASKPROCESSING_TYPE = "kokoro:text2speech"
-        await nc.providers.task_processing.register(
-            TaskProcessingProvider(
-                id=TASKPROCESSING_PROVIDER_ID,
-                name="Kokoro local text to speech",
-                task_type=TASKPROCESSING_TYPE,
-                optional_input_shape=[
-                    ShapeDescriptor(name="voice", description="Voice to use", shape_type=ShapeType.ENUM),
-                    ShapeDescriptor(name="speed", description="Speech speed modifier", shape_type=ShapeType.NUMBER),
-                ],
-                optional_input_shape_enum_values={"voice": voice_enum_values},
-                input_shape_defaults={"voice": "af_heart", "speed": 1},
-            ),
-            new_task_type
-        )
+        provider_kwargs = {
+            "id": TASKPROCESSING_PROVIDER_ID,
+            "name": "Kokoro local text to speech",
+            "task_type": TASKPROCESSING_TYPE,
+        }
+        # app_api before v30.0.11/v31.0.5/v32.0.0 (and the v29.x/v3.x line
+        # the app store still serves on NC30) validates optional_input_shape
+        # as a dict keyed by input name and rejects the list form nc_py_api
+        # sends. Registering without the option keeps the provider working
+        # there — voice and speed then fall back to their defaults.
+        try:
+            await nc.providers.task_processing.register(
+                TaskProcessingProvider(
+                    **provider_kwargs,
+                    optional_input_shape=[
+                        ShapeDescriptor(name="voice", description="Voice to use", shape_type=ShapeType.ENUM),
+                        ShapeDescriptor(name="speed", description="Speech speed modifier", shape_type=ShapeType.NUMBER),
+                    ],
+                    optional_input_shape_enum_values={"voice": voice_enum_values},
+                    optional_input_shape_defaults={"voice": "af_heart", "speed": 1},
+                ),
+                new_task_type
+            )
+        except NextcloudException as e:
+            if e.status_code != 400:
+                raise
+            await nc.log(LogLvl.WARNING, "app_api rejected optional_input_shape; registering the provider without it")
+            await nc.providers.task_processing.register(
+                TaskProcessingProvider(**provider_kwargs),
+                new_task_type
+            )
         await nc.log(LogLvl.INFO, f"Hello from {nc.app_cfg.app_name} :)")
         app_enabled.set()
     else:
