@@ -36,7 +36,7 @@ from nc_py_api.ex_app.providers.task_processing import (
     TaskProcessingProvider, TaskType,
 )
 
-from voices import resolve_voice
+from voices import blend_voice_pack, resolve_voice
 
 static_ffmpeg.add_paths()
 
@@ -96,6 +96,19 @@ VOICE_DESCRIPTIONS = {
     "pf_dora": "Dora (Português Brasileiro Feminino)",  # Brazilian Portuguese Female
     "pm_alex": "Alex (Português Brasileiro Masculino)",  # Brazilian Portuguese Male
     "pm_santa": "Santa (Português Brasileiro Masculino)",  # Brazilian Portuguese Male
+}
+
+# Curated blend presets exposed as extra voice enum values
+# (nextcloud/text2speech_kokoro#76). The value is the blend expression that
+# `blend_voice_pack` resolves into a composed voice pack. Components share
+# the language prefix of the pipeline they run on.
+VOICE_BLEND_PRESETS = {
+    "af_heart+af_bella": "Heart + Bella (American Female, blend)",
+    "af_nicole+af_sky": "Nicole + Sky (American Female, blend)",
+    "af_heart+am_adam": "Heart + Adam (American blend)",
+    "am_adam+am_echo": "Adam + Echo (American Male, blend)",
+    "bf_emma+bf_isabella": "Emma + Isabella (British Female, blend)",
+    "bm_daniel+bm_george": "Daniel + George (British Male, blend)",
 }
 
 logging.basicConfig(
@@ -207,7 +220,10 @@ def handle_task(nc, task, pipes, model):
             pipe = KPipeline(lang_code=lang_code, device=device, repo_id=REPO_ID, model=model)
             pipes[lang_code] = pipe
 
-        speech_stream = generate_speech(nc, pipe, prompt, speed, voice)
+        # A blend expression (voice1*weight+voice2*weight) resolves to a
+        # composed voice pack; a plain voice name is passed through as-is.
+        voice_input = blend_voice_pack(pipe, voice, VOICE_DESCRIPTIONS) if "+" in voice else voice
+        speech_stream = generate_speech(nc, pipe, prompt, speed, voice, voice_input=voice_input)
         if task.get('includeWatermark', False):
             speech_stream = add_metadata_to_audio(speech_stream)
 
@@ -235,12 +251,12 @@ def handle_task(nc, task, pipes, model):
     return pipes
 
 
-def generate_speech(nc, pipe, prompt, speed, voice):
+def generate_speech(nc, pipe, prompt, speed, voice, *, voice_input):
     log(nc, LogLvl.INFO, "generating speech with voice: " + voice + " and speed: " + str(speed))
     time_start = perf_counter()
 
     speechs = []
-    for _, _, speech in pipe(prompt, voice=voice, speed=speed):
+    for _, _, speech in pipe(prompt, voice=voice_input, speed=speed):
         speechs.append(speech)
     speech = torch.cat(speechs, dim=0)
     log(nc, LogLvl.INFO, f"speech generated: {perf_counter() - time_start}s")
@@ -281,7 +297,10 @@ async def enabled_handler(enabled: bool, nc: NextcloudApp) -> str:
     if enabled:
         voice_enum_values = [
             ShapeEnumValue(name=voice_description, value=voice_name)
-            for voice_name, voice_description in VOICE_DESCRIPTIONS.items()
+            for voice_name, voice_description in {
+                **VOICE_DESCRIPTIONS,
+                **VOICE_BLEND_PRESETS,
+            }.items()
         ]
         new_task_type = None
         TASKPROCESSING_TYPE = "core:text2speech"
