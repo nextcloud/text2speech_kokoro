@@ -36,6 +36,8 @@ from nc_py_api.ex_app.providers.task_processing import (
     TaskProcessingProvider, TaskType,
 )
 
+from voices import blend_voice_pack, resolve_voice
+
 static_ffmpeg.add_paths()
 
 VOICE_DESCRIPTIONS = {
@@ -94,6 +96,19 @@ VOICE_DESCRIPTIONS = {
     "pf_dora": "Dora (Português Brasileiro Feminino)",  # Brazilian Portuguese Female
     "pm_alex": "Alex (Português Brasileiro Masculino)",  # Brazilian Portuguese Male
     "pm_santa": "Santa (Português Brasileiro Masculino)",  # Brazilian Portuguese Male
+}
+
+# Curated blend presets exposed as extra voice enum values
+# (nextcloud/text2speech_kokoro#76). The value is the blend expression that
+# `blend_voice_pack` resolves into a composed voice pack. Components share
+# the language prefix of the pipeline they run on.
+VOICE_BLEND_PRESETS = {
+    "af_heart+af_bella": "Heart + Bella (American Female, blend)",
+    "af_nicole+af_sky": "Nicole + Sky (American Female, blend)",
+    "af_heart+am_adam": "Heart + Adam (American blend)",
+    "am_adam+am_echo": "Adam + Echo (American Male, blend)",
+    "bf_emma+bf_isabella": "Emma + Isabella (British Female, blend)",
+    "bm_daniel+bm_george": "Daniel + George (British Male, blend)",
 }
 
 logging.basicConfig(
@@ -193,7 +208,7 @@ def handle_task(nc, task, pipes, model):
         prompt = task.get("input").get("input")
         if task.get('includeWatermark', False):
             prompt = f"{prompt}\n\nThis was generated using Artificial Intelligence."
-        voice = task.get("input").get("voice") or "af_heart"  # Use 'af_heart' if voice is not specified
+        voice = resolve_voice(task.get("input").get("voice"), VOICE_DESCRIPTIONS)
         speed = task.get("input").get("speed") or 1
         lang_code = voice[0]
 
@@ -205,7 +220,10 @@ def handle_task(nc, task, pipes, model):
             pipe = KPipeline(lang_code=lang_code, device=device, repo_id=REPO_ID, model=model)
             pipes[lang_code] = pipe
 
-        speech_stream = generate_speech(nc, pipe, prompt, speed, voice)
+        # A blend expression (voice1*weight+voice2*weight) resolves to a
+        # composed voice pack; a plain voice name is passed through as-is.
+        voice_input = blend_voice_pack(pipe, voice, VOICE_DESCRIPTIONS) if "+" in voice else voice
+        speech_stream = generate_speech(nc, pipe, prompt, speed=speed, voice=voice, voice_input=voice_input)
         if task.get('includeWatermark', False):
             speech_stream = add_metadata_to_audio(speech_stream)
 
@@ -233,12 +251,12 @@ def handle_task(nc, task, pipes, model):
     return pipes
 
 
-def generate_speech(nc, pipe, prompt, speed, voice):
+def generate_speech(nc, pipe, prompt, *, speed, voice, voice_input):
     log(nc, LogLvl.INFO, "generating speech with voice: " + voice + " and speed: " + str(speed))
     time_start = perf_counter()
 
     speechs = []
-    for _, _, speech in pipe(prompt, voice=voice, speed=speed):
+    for _, _, speech in pipe(prompt, voice=voice_input, speed=speed):
         speechs.append(speech)
     speech = torch.cat(speechs, dim=0)
     log(nc, LogLvl.INFO, f"speech generated: {perf_counter() - time_start}s")
@@ -279,7 +297,10 @@ async def enabled_handler(enabled: bool, nc: NextcloudApp) -> str:
     if enabled:
         voice_enum_values = [
             ShapeEnumValue(name=voice_description, value=voice_name)
-            for voice_name, voice_description in VOICE_DESCRIPTIONS.items()
+            for voice_name, voice_description in {
+                **VOICE_DESCRIPTIONS,
+                **VOICE_BLEND_PRESETS,
+            }.items()
         ]
         new_task_type = None
         TASKPROCESSING_TYPE = "core:text2speech"
@@ -298,20 +319,37 @@ async def enabled_handler(enabled: bool, nc: NextcloudApp) -> str:
                 ]
             )
             TASKPROCESSING_TYPE = "kokoro:text2speech"
-        await nc.providers.task_processing.register(
-            TaskProcessingProvider(
-                id=TASKPROCESSING_PROVIDER_ID,
-                name="Kokoro local text to speech",
-                task_type=TASKPROCESSING_TYPE,
-                optional_input_shape=[
-                    ShapeDescriptor(name="voice", description="Voice to use", shape_type=ShapeType.ENUM),
-                    ShapeDescriptor(name="speed", description="Speech speed modifier", shape_type=ShapeType.NUMBER),
-                ],
-                optional_input_shape_enum_values={"voice": voice_enum_values},
-                input_shape_defaults={"voice": "af_heart", "speed": 1},
-            ),
-            new_task_type
-        )
+        provider_kwargs = {
+            "id": TASKPROCESSING_PROVIDER_ID,
+            "name": "Kokoro local text to speech",
+            "task_type": TASKPROCESSING_TYPE,
+        }
+        # app_api before v30.0.11/v31.0.5/v32.0.0 (and the v29.x/v3.x line
+        # the app store still serves on NC30) validates optional_input_shape
+        # as a dict keyed by input name and rejects the list form nc_py_api
+        # sends. Registering without the option keeps the provider working
+        # there — voice and speed then fall back to their defaults.
+        try:
+            await nc.providers.task_processing.register(
+                TaskProcessingProvider(
+                    **provider_kwargs,
+                    optional_input_shape=[
+                        ShapeDescriptor(name="voice", description="Voice to use", shape_type=ShapeType.ENUM),
+                        ShapeDescriptor(name="speed", description="Speech speed modifier", shape_type=ShapeType.NUMBER),
+                    ],
+                    optional_input_shape_enum_values={"voice": voice_enum_values},
+                    optional_input_shape_defaults={"voice": "af_heart", "speed": 1},
+                ),
+                new_task_type
+            )
+        except NextcloudException as e:
+            if e.status_code != 400:
+                raise
+            await nc.log(LogLvl.WARNING, "app_api rejected optional_input_shape; registering the provider without it")
+            await nc.providers.task_processing.register(
+                TaskProcessingProvider(**provider_kwargs),
+                new_task_type
+            )
         await nc.log(LogLvl.INFO, f"Hello from {nc.app_cfg.app_name} :)")
         app_enabled.set()
     else:
