@@ -223,7 +223,7 @@ def handle_task(nc, task, pipes, model):
         # A blend expression (voice1*weight+voice2*weight) resolves to a
         # composed voice pack; a plain voice name is passed through as-is.
         voice_input = blend_voice_pack(pipe, voice, VOICE_DESCRIPTIONS) if "+" in voice else voice
-        speech_stream = generate_speech(nc, pipe, prompt, speed, voice, voice_input=voice_input)
+        speech_stream = generate_speech(nc, pipe, prompt, speed=speed, voice=voice, voice_input=voice_input)
         if task.get('includeWatermark', False):
             speech_stream = add_metadata_to_audio(speech_stream)
 
@@ -251,7 +251,7 @@ def handle_task(nc, task, pipes, model):
     return pipes
 
 
-def generate_speech(nc, pipe, prompt, speed, voice, *, voice_input):
+def generate_speech(nc, pipe, prompt, *, speed, voice, voice_input):
     log(nc, LogLvl.INFO, "generating speech with voice: " + voice + " and speed: " + str(speed))
     time_start = perf_counter()
 
